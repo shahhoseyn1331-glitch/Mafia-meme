@@ -16,26 +16,34 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract Android project ZIP
+      - name: Find and extract Android project ZIP
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP_FILE="MAFIA_MIM_3X_ANDROID_V1_1_GRAPHICS_UPGRADE.zip"
+          ZIP_NAME="MAFIA_MIM_3X_ANDROID_V1_1_GRAPHICS_UPGRADE.zip"
 
-          if [ ! -f "$ZIP_FILE" ]; then
-            echo "::error::Cannot find $ZIP_FILE in the repository root."
-            echo "Upload the ZIP beside this workflow file's repository root."
+          # Search the whole checked-out repository, including .github/workflows.
+          ZIP_PATH="$(find . -type f -name "$ZIP_NAME" -not -path './.git/*' -print -quit)"
+
+          if [ -z "$ZIP_PATH" ]; then
+            echo "::error::Cannot find $ZIP_NAME anywhere in the repository."
+            echo "Check the exact filename and make sure the ZIP was committed and pushed."
+            echo "Repository files:"
+            find . -maxdepth 4 -type f -print | sort | head -200
             exit 1
           fi
 
+          echo "Found archive: $ZIP_PATH"
           mkdir -p extracted-project
-          unzip -q "$ZIP_FILE" -d extracted-project
+          unzip -q "$ZIP_PATH" -d extracted-project
 
           PROJECT_DIR="$(find extracted-project -type f -name settings.gradle -printf '%h\n' | head -n 1)"
 
           if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
-            echo "::error::The ZIP does not contain the expected Android project."
+            echo "::error::ZIP extracted, but expected settings.gradle and app/build.gradle were not found."
+            echo "Extracted files:"
+            find extracted-project -maxdepth 5 -type f -print | sort | head -200
             exit 1
           fi
 
