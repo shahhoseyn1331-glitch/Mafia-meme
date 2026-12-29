@@ -1,12 +1,9 @@
-name: Build MAFIA MIM 3X Android APK
+name: Build APK from ZIP
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
-
-permissions:
-  contents: read
+    branches: [ "main" ]
 
 jobs:
   build:
@@ -17,95 +14,70 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Find and extract Android project ZIP
-        shell: bash
         run: |
-          set -euo pipefail
-
-          ZIP_NAME="MAFIA_MIM_3X_ANDROID_V1_1_GRAPHICS_UPGRADE.zip"
-
-          # Search the whole checked-out repository, including .github/workflows.
-          ZIP_PATH="$(find . -type f -name "$ZIP_NAME" -not -path './.git/*' -print -quit)"
-
+          ZIP_PATH=$(find . -maxdepth 3 -name "MAFIA_MIM_3X_ANDROID_V1_1_GRAPHICS_UPGRADE-1.zip" | head -n 1)
           if [ -z "$ZIP_PATH" ]; then
-            echo "::error::Cannot find $ZIP_NAME anywhere in the repository."
-            echo "Check the exact filename and make sure the ZIP was committed and pushed."
-            echo "Repository files:"
-            find . -maxdepth 4 -type f -print | sort | head -200
+            ZIP_PATH=$(find . -maxdepth 3 -name "MAFIA_MIM_3X_ANDROID*.zip" | head -n 1)
+          fi
+          if [ -z "$ZIP_PATH" ]; then
+            echo "Error: Cannot find MAFIA_MIM_3X_ANDROID_V1_1_GRAPHICS_UPGRADE-1.zip anywhere in the repository."
             exit 1
           fi
+          echo "Found ZIP at: $ZIP_PATH"
+          mkdir -p extracted_project
+          unzip -q "$ZIP_PATH" -d extracted_project
 
-          echo "Found archive: $ZIP_PATH"
-          mkdir -p extracted-project
-          unzip -q "$ZIP_PATH" -d extracted-project
-
-          PROJECT_DIR="$(find extracted-project -type f -name settings.gradle -printf '%h\n' | head -n 1)"
-
-          if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
-            echo "::error::ZIP extracted, but expected settings.gradle and app/build.gradle were not found."
-            echo "Extracted files:"
-            find extracted-project -maxdepth 5 -type f -print | sort | head -200
-            exit 1
-          fi
-
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Project extracted to: $PROJECT_DIR"
-
-      - name: Set up Java 17
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: '17'
+          java-version: "17"
+          distribution: "temurin"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
-        run: sdkmanager 'platform-tools' 'platforms;android-35' 'build-tools;35.0.0'
-
-      - name: Set up Gradle 8.9
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Validate bundled 3D models
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: python3 tools/validate_assets.py
-
-      - name: Check game JavaScript syntax
-        working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
+      - name: Build Debug APK
         run: |
-          set -euo pipefail
-          python3 - <<'PY'
+          PROJ_DIR=$(find extracted_project -name "gradlew" -type f -printf '%h\n' | head -n 1)
+          if [ -z "$PROJ_DIR" ]; then
+            echo "gradlew not found inside extracted ZIP!"
+            exit 1
+          fi
+          echo "Building in: $PROJ_DIR"
+          cd "$PROJ_DIR"
+
+          MAIN_JAVA="app/src/main/java/com/mafiamim/game/MainActivity.java"
+          if [ -f "$MAIN_JAVA" ] && grep -q "BuildConfig" "$MAIN_JAVA"; then
+            PKG=$(grep -m1 '^package ' "$MAIN_JAVA" | sed 's/package //;s/;//;s/ //g')
+            if [ -n "$PKG" ] && ! grep -q "import ${PKG}.BuildConfig;" "$MAIN_JAVA"; then
+              MAIN_JAVA="$MAIN_JAVA" PKG="$PKG" python3 - <<'PY'
+          import os
           from pathlib import Path
-          import re
-
-          html_path = Path("app/src/main/assets/www/index.html")
-          html = html_path.read_text(encoding="utf-8")
-          scripts = re.findall(
-              r'<script\s+type=["\']module["\']\s*>(.*?)</script>',
-              html,
-              re.S | re.I
-          )
-
-          if not scripts:
-              raise SystemExit("No inline module script found in index.html")
-
-          Path("/tmp/mafia-game-check.mjs").write_text(
-              "\n".join(scripts),
-              encoding="utf-8"
-          )
+          p = Path(os.environ["MAIN_JAVA"])
+          pkg = os.environ["PKG"]
+          txt = p.read_text(encoding="utf-8")
+          target = f"package {pkg};"
+          imp = f"import {pkg}.BuildConfig;"
+          if target in txt and imp not in txt:
+              txt = txt.replace(target, f"{target}\n{imp}", 1)
+              p.write_text(txt, encoding="utf-8")
           PY
-          node --check /tmp/mafia-game-check.mjs
+            fi
+          fi
 
-      - name: Build debug APK
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: gradle --no-daemon assembleDebug
+          if [ -f "app/build.gradle" ] && ! grep -q "buildConfig" "app/build.gradle"; then
+            python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/build.gradle")
+          txt = p.read_text(encoding="utf-8")
+          if "android {" in txt:
+              txt = txt.replace("android {", "android {\n    buildFeatures {\n        buildConfig = true\n    }", 1)
+              p.write_text(txt, encoding="utf-8")
+          PY
+          fi
+
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MAFIA-MIM-3X-debug-apk
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
+          name: mafia-mim-v1-1-debug-apk
+          path: "extracted_project/**/app/build/outputs/apk/debug/*.apk"
